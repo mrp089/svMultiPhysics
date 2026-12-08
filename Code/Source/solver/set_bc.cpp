@@ -1778,12 +1778,11 @@ void set_bc_rbnl(ComMod& com_mod, const faceType& lFa, const RobinBoundaryCondit
 
           for (int a = 0; a < eNoN; a++) {
             for (int b = 0; b < eNoN; b++) {
+              // The residual uses the stiffness and damping interpolated to the
+              // integration point, so the exact tangent does too.
               double T1 = wl*N(a)*N(b);
-              int Bc = lFa.IEN(b,e);
-              double ks_b = robin_bc.get_stiffness(robin_bc.get_local_index(Bc));
-              double cs_b = robin_bc.get_damping(robin_bc.get_local_index(Bc));
-              double T2 = (afm*ks_b + cs_b)*T1;
-              T1 = T1*ks_b;
+              double T2 = (afm*ks_avg + cs_avg)*T1;
+              T1 = T1*ks_avg;
 
               // dM_1/dV_1 + af/am*dM_1/dU_1
               lKd(0,a,b) = lKd(0,a,b) + T1*nDn(0,0);
@@ -1858,12 +1857,11 @@ void set_bc_rbnl(ComMod& com_mod, const faceType& lFa, const RobinBoundaryCondit
 
           for (int a = 0; a < eNoN; a++) {
             for (int b = 0; b < eNoN; b++) {
+              // The residual uses the stiffness and damping interpolated to the
+              // integration point, so the exact tangent does too.
               double T1 = wl*N(a)*N(b);
-              int Bc = lFa.IEN(b,e);
-              double ks_b = robin_bc.get_stiffness(robin_bc.get_local_index(Bc));
-              double cs_b = robin_bc.get_damping(robin_bc.get_local_index(Bc));
-              double T2 = (afm*ks_b + cs_b)*T1;
-              T1 = T1*ks_b;
+              double T2 = (afm*ks_avg + cs_avg)*T1;
+              T1 = T1*ks_avg;
 
               // dM_1/dV_1 + af/am*dM_1/dU_1
               lKd(0,a,b) = lKd(0,a,b) + T1*nDn(0,0);
