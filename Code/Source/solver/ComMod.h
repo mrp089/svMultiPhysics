@@ -170,6 +170,22 @@ class bcType
     // Robin BC class
     RobinBoundaryCondition robin_bc;
 
+    // Energy-consistent base (Neu, ustruct): the traction p w |J F^{-T} N| v,
+    // v = int_endo J F^{-T} N dA / int_base w |J F^{-T} N| dA, closes the
+    // cavity bounded by the endocardial face ecbFa of mesh iM.
+    bool ecb = false;
+    int ecbFa = -1;
+
+    // Also balance the moment of the pressure on the endocardium: the traction
+    // p w |J F^{-T} N| (v + b x (x - xbar)), as a rigid cap would transmit it
+    bool ecb_moment = false;
+
+    // Weights w on the base (point array "Weight"; uniform 1 by default)
+    BoundaryCondition ecb_weights;
+
+    // [v, b, xbar] applied in the current Newton iteration (set_bc_neu)
+    Vector<double> ecb_v;
+
     // Coupled BC class
     CoupledBoundaryCondition coupled_bc;
 
@@ -1102,6 +1118,11 @@ class eqType
 
     /// @brief Satisfied/not satisfied
     bool ok = false;
+
+    // False while the energy-consistent base of this equation applies an
+    // extrapolated vector v (not the one of the current iterate): the
+    // residual is then not the true residual, and convergence is not checked
+    bool ecb_ok = true;
 
     /// @brief Use C++ Trilinos framework for the linear solvers
     bool useTLS = false;

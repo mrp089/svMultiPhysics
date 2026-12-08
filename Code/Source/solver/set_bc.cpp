@@ -18,6 +18,10 @@
 #include "solid/ustruct.h"
 #include "utils.h"
 #include <cstdio>
+#include <iostream>
+#include <cstdlib>
+#include <map>
+#include <deque>
 #include <math.h>
 
 namespace set_bc {
@@ -1456,6 +1460,274 @@ void set_bc_dir_wl(ComMod& com_mod, const bcType& lBc, const mshType& lM, const 
 
 /// @brief Set outlet BCs.
 //
+
+namespace {
+
+/// @brief Weights of the energy-consistent base lBc at the nodes of its face
+/// (a nodal array, zero elsewhere).
+Vector<double> ecb_nodal_weights(const ComMod& com_mod, const bcType& lBc, const faceType& lFa)
+{
+  Vector<double> wg(com_mod.tnNo);
+  for (int a = 0; a < lFa.nNo; a++) {
+    int Ac = lFa.gN(a);
+    wg(Ac) = lBc.ecb_weights.get_value("Weight", lBc.ecb_weights.get_local_index(Ac));
+  }
+  return wg;
+}
+
+/// @brief Anderson acceleration of the vectors v of the energy-consistent
+/// bases of one equation, across the Newton iterations of a time step.
+struct EcbAnderson {
+  int cTS = -1;
+  int itr = -1;
+  Vector<double> x;                 // applied v (all bases stacked)
+  std::deque<Vector<double>> X, G;  // pairs (applied v, v of the next iterate)
+  double f_prev = -1.0;
+  bool ok = true;                   // the applied v is that of the iterate
+  std::deque<Vector<double>> V;     // v at the end of the last two time steps
+  std::deque<double> T;             // and their times
+};
+
+std::map<int, EcbAnderson> ecb_state;
+
+// Length scale of each base (square root of its weighted area at the first
+// evaluation), per equation
+std::map<int, std::vector<double>> ecb_scale;
+
+/// @brief Least squares min |b - A gamma| by modified Gram-Schmidt, A given
+/// by its columns; columns that are (nearly) dependent on the previous ones
+/// get gamma = 0.
+Vector<double> ecb_least_squares(const std::vector<Vector<double>>& A, const Vector<double>& b)
+{
+  const int m = A.size();
+  std::vector<Vector<double>> Q;
+  std::vector<int> col;
+  Array<double> R(m, m);
+  for (int j = 0; j < m; j++) {
+    Vector<double> q = A[j];
+    double n0 = sqrt(q*q);
+    Vector<double> r(m);
+    for (size_t k = 0; k < Q.size(); k++) {
+      r(k) = Q[k]*q;
+      q = q - Q[k]*r(k);
+    }
+    double nq = sqrt(q*q);
+    if (n0 > 0.0 && nq > 1.0e-10*n0) {
+      for (size_t k = 0; k < Q.size(); k++) {
+        R(k, Q.size()) = r(k);
+      }
+      R(Q.size(), Q.size()) = nq;
+      Q.push_back(q/nq);
+      col.push_back(j);
+    }
+  }
+  const int p = Q.size();
+  Vector<double> c(p), y(p), gamma(m);
+  for (int k = 0; k < p; k++) {
+    c(k) = Q[k]*b;
+  }
+  for (int k = p-1; k >= 0; k--) {
+    double s = c(k);
+    for (int l = k+1; l < p; l++) {
+      s -= R(k,l)*y(l);
+    }
+    y(k) = s / R(k,k);
+  }
+  for (int k = 0; k < p; k++) {
+    gamma(col[k]) = y(k);
+  }
+  return gamma;
+}
+
+/// @brief Compute the vector v of every energy-consistent base of the
+/// current equation from the current iterate, and the vector to apply:
+/// Anderson's extrapolation from the previous iterations of this time step
+/// (Walker and Ni 2011, SIAM J Numer Anal 49:1715), or that of the current
+/// iterate once the two agree to 1e-8. The dependence of v on the
+/// displacement is not in the tangent, so without the extrapolation Newton's
+/// method converges only linearly. eq.ecb_ok is false while the applied
+/// vector differs from that of the iterate by more than 1e-8 (relative): the
+/// residual is then not the true residual.
+void ecb_update(ComMod& com_mod, const CmMod& cm_mod, const SolutionStates& solutions)
+{
+  const int cEq = com_mod.cEq;
+  auto& eq = com_mod.eq[cEq];
+  const int nsd = com_mod.nsd;
+  eq.ecb_ok = true;
+
+  std::vector<int> ids;
+  for (int iBc = 0; iBc < eq.nBc; iBc++) {
+    if (eq.bc[iBc].ecb) {
+      ids.push_back(iBc);
+    }
+  }
+  if (ids.empty()) {
+    return;
+  }
+
+  // State of each base: [v0, b, xbar] (9 entries), scaled for the
+  // extrapolation by the length L = sqrt(weighted area): [v0, b L, xbar / L]
+  const int nb = 9;
+  const int n = nb * ids.size();
+  Vector<double> g(n);
+  auto& L = ecb_scale[cEq];
+  const bool set_scale = (L.size() != ids.size());
+  if (set_scale) {
+    L.assign(ids.size(), 1.0);
+  }
+
+  for (size_t k = 0; k < ids.size(); k++) {
+    auto& bc = eq.bc[ids[k]];
+    const auto& lFa = com_mod.msh[bc.iM].fa[bc.iFa];
+    const auto& endo = com_mod.msh[bc.iM].fa[bc.ecbFa];
+    auto wg = ecb_nodal_weights(com_mod, bc, lFa);
+    auto ie = eq_assem::ecb_face_integrals(com_mod, cm_mod, endo, wg, solutions);
+    auto ib = eq_assem::ecb_face_integrals(com_mod, cm_mod, lFa, wg, solutions);
+    const double W = ib(3);
+    if (!(W > 0.0)) {
+      throw std::runtime_error("[set_bc_neu] The weighted area of the energy-consistent base '" +
+          lFa.name + "' is not positive.");
+    }
+    if (set_scale) {
+      L[k] = sqrt(W);
+    }
+    double A[3] = {ie(0), ie(1), ie(2)};
+    double xbar[3] = {ib(7)/W, ib(8)/W, ib(9)/W};
+    double bv[3] = {0.0, 0.0, 0.0};
+
+    if (bc.ecb_moment) {
+      // Moment of inertia of the weighted base about xbar, and b from
+      // xbar x A + J b = int_endo x x m dA
+      const double S[3][3] = {{ib(10), ib(13), ib(15)}, {ib(13), ib(11), ib(14)}, {ib(15), ib(14), ib(12)}};
+      const double tr = S[0][0] + S[1][1] + S[2][2];
+      const double xx = xbar[0]*xbar[0] + xbar[1]*xbar[1] + xbar[2]*xbar[2];
+      Array<double> J(3,3);
+      for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+          J(i,j) = (i == j ? tr - W*xx : 0.0) - (S[i][j] - W*xbar[i]*xbar[j]);
+        }
+      }
+      const double rhs[3] = {ie(4) - (xbar[1]*A[2] - xbar[2]*A[1]),
+                             ie(5) - (xbar[2]*A[0] - xbar[0]*A[2]),
+                             ie(6) - (xbar[0]*A[1] - xbar[1]*A[0])};
+      auto Ji = mat_fun::mat_inv(J, 3);
+      for (int i = 0; i < 3; i++) {
+        bv[i] = Ji(i,0)*rhs[0] + Ji(i,1)*rhs[1] + Ji(i,2)*rhs[2];
+      }
+    }
+
+    for (int i = 0; i < 3; i++) {
+      g(nb*k+i) = A[i] / W;
+      g(nb*k+3+i) = bv[i] * L[k];
+      g(nb*k+6+i) = xbar[i] / L[k];
+    }
+  }
+
+  const int memory = std::min(5, n);
+  const double tol = 1.0e-8;
+  auto& st = ecb_state[cEq];
+  if (st.cTS != com_mod.cTS) {
+    // New time step: keep v and the time of the end of the last two
+    auto V = st.V;
+    auto T = st.T;
+    if (st.x.size() == n) {
+      V.push_back(st.x);
+      T.push_back(com_mod.time - com_mod.dt);
+      while (V.size() > 2) {
+        V.pop_front();
+        T.pop_front();
+      }
+    }
+    st = EcbAnderson();
+    st.cTS = com_mod.cTS;
+    st.V = V;
+    st.T = T;
+  }
+
+  int used = 0;
+  double fr = 0.0;
+
+  if (st.x.size() != n) {
+    // First iteration of the time step: v extrapolated linearly in time from
+    // the ends of the last two time steps, if there are two
+    st.x = g;
+    st.itr = eq.itr;
+    if (st.V.size() == 2 && st.V[0].size() == n && st.T[1] > st.T[0]) {
+      double r = (com_mod.time - st.T[1]) / (st.T[1] - st.T[0]);
+      st.x = st.V[1] + (st.V[1] - st.V[0])*r;
+      Vector<double> dx = st.x - g;
+      eq.ecb_ok = (sqrt(dx*dx) <= tol*sqrt(g*g));
+    }
+
+  } else if (st.itr != eq.itr) {
+    st.itr = eq.itr;
+    Vector<double> f = g - st.x;
+    double fn = sqrt(f*f);
+    double gn = sqrt(g*g);
+    fr = fn / gn;
+
+    if (st.f_prev >= 0.0 && fn > st.f_prev) {
+      st.X.clear();
+      st.G.clear();
+    }
+    st.f_prev = fn;
+    st.X.push_back(st.x);
+    st.G.push_back(g);
+    while (static_cast<int>(st.X.size()) > memory+1) {
+      st.X.pop_front();
+      st.G.pop_front();
+    }
+
+    const int p = st.X.size();
+    if (fr <= tol || p < 2) {
+      st.x = g;
+    } else {
+      std::vector<Vector<double>> dF, dG;
+      for (int j = 1; j < p; j++) {
+        dF.push_back((st.G[j] - st.X[j]) - (st.G[j-1] - st.X[j-1]));
+        dG.push_back(st.G[j] - st.G[j-1]);
+      }
+      auto gamma = ecb_least_squares(dF, f);
+      Vector<double> x = g;
+      for (int j = 0; j < p-1; j++) {
+        x = x - dG[j]*gamma(j);
+      }
+      Vector<double> dx = x - g;
+      eq.ecb_ok = (sqrt(dx*dx) <= tol*gn);
+      st.x = x;
+      used = p-1;
+    }
+  } else {
+    // Called again in the same iteration (line search): keep the vector
+    eq.ecb_ok = st.ok;
+  }
+  st.ok = eq.ecb_ok;
+
+  // The same vector on all processes
+  com_mod.cm.bcast(cm_mod, st.x);
+
+  for (size_t k = 0; k < ids.size(); k++) {
+    auto& bc = eq.bc[ids[k]];
+    bc.ecb_v.resize(nb);
+    for (int i = 0; i < 3; i++) {
+      bc.ecb_v(i) = st.x(nb*k+i);
+      bc.ecb_v(3+i) = st.x(nb*k+3+i) / L[k];
+      bc.ecb_v(6+i) = st.x(nb*k+6+i) * L[k];
+    }
+  }
+
+  if (std::getenv("SVMP_ECB_LOG") != nullptr && com_mod.cm.mas(cm_mod)) {
+    std::cout << " ECB " << com_mod.cTS << "-" << eq.itr << "  |v - v_applied|/|v| " << fr
+              << "  memory " << used;
+    for (int i = 0; i < n; i++) {
+      std::cout << " " << g(i);
+    }
+    std::cout << std::endl;
+  }
+}
+
+}  // namespace
+
 void set_bc_neu(ComMod& com_mod, const CmMod& cm_mod, const SolutionStates& solutions)
 {
   const auto& Yn = solutions.current.get_velocity();
@@ -1474,6 +1746,9 @@ void set_bc_neu(ComMod& com_mod, const CmMod& cm_mod, const SolutionStates& solu
   #ifdef debug_set_bc_neu
   dmsg << "cEq: " << cEq;
   #endif
+
+  // Vectors v of the energy-consistent bases
+  ecb_update(com_mod, cm_mod, solutions);
 
   for (int iBc = 0; iBc < eq.nBc; iBc++) {
     auto& bc = eq.bc[iBc];
@@ -1633,7 +1908,19 @@ void set_bc_neu_l(ComMod& com_mod, const CmMod& cm_mod, const bcType& lBc, const
 
   // Add Neumann BCs contribution to the residual (and tangent if flwP)
   //
-  if (lBc.flwP) {
+  if (lBc.ecb) {
+    // Energy-consistent base: hg = -p w, v from ecb_update
+    auto wg = ecb_nodal_weights(com_mod, lBc, lFa);
+    for (int a = 0; a < nNo; a++) {
+      int Ac = lFa.gN(a);
+      hg(Ac) = hg(Ac) * wg(Ac);
+    }
+    if (lBc.ecb_v.size() != 9) {
+      throw std::runtime_error("[set_bc_neu_l] No vector v for the energy-consistent base '" + lFa.name + "'.");
+    }
+    eq_assem::b_neu_ecb(com_mod, lFa, hg, lBc.ecb_v, solutions);
+
+  } else if (lBc.flwP) {
     eq_assem::b_neu_folw_p(com_mod, lBc, lFa, hg, solutions);
 
   } else {

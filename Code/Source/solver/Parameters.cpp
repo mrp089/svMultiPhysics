@@ -546,6 +546,12 @@ BoundaryConditionParameters::BoundaryConditionParameters() {
   set_parameter("Distal_pressure", {}, !required, distal_pressure);
 
   set_parameter("Effective_direction", {}, !required, effective_direction);
+  set_parameter("Energy_consistent_base_face", "", !required,
+                energy_consistent_base_face);
+  set_parameter("Energy_consistent_base_moment", false, !required,
+                energy_consistent_base_moment);
+  set_parameter("Energy_consistent_base_weights_file_path", "", !required,
+                energy_consistent_base_weights_file_path);
   // set_parameter("Effective_direction", {0,0,0}, !required,
   // effective_direction);
   set_parameter("Follower_pressure_load", false, !required,

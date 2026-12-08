@@ -14,6 +14,23 @@ void b_assem_neu_bc(ComMod& com_mod, const faceType& lFa, const Vector<double>& 
 
 void b_neu_folw_p(ComMod& com_mod, const bcType& lBc, const faceType& lFa, const Vector<double>& hg, const SolutionStates& solutions);
 
+/// @brief Assemble the energy-consistent base condition on the face lFa
+/// (ustruct, 3D): the traction -h |J F^{-T} N| v(x), with h interpolated
+/// from the nodal values hg (-p w) and v(x) = v0 + b x (x - xbar) from vb =
+/// [v0, b, xbar] (set_bc_neu).
+void b_neu_ecb(ComMod& com_mod, const faceType& lFa, const Vector<double>& hg, const Vector<double>& vb,
+    const SolutionStates& solutions);
+
+/// @brief Integrals over the face lFa (3D), in the intermediate configuration
+/// of the generalized-alpha method and with the quadrature of b_neu_folw_p(),
+/// with m = J F^{-T} N (N the outward unit normal in the reference
+/// configuration), dmu = wg |m| dA (wg interpolated from nodal values) and x
+/// the current position: entries 0-2 int m dA (the area vector of the
+/// deformed face), 3 int dmu, 4-6 int x x m dA, 7-9 int x dmu, 10-15 int x_i
+/// x_j dmu for ij = 00, 11, 22, 01, 12, 20. Summed over all processes.
+Vector<double> ecb_face_integrals(ComMod& com_mod, const CmMod& cm_mod, const faceType& lFa,
+    const Vector<double>& wg, const SolutionStates& solutions);
+
 /// @brief Update the vectors that the linear solver uses for the tangent
 /// contribution of a resistance or coupled boundary condition, so that they
 /// follow the deformed geometry under a follower pressure load.

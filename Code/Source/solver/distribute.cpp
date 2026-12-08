@@ -763,6 +763,15 @@ void dist_bc(ComMod& com_mod, const CmMod& cm_mod, const cmType& cm, bcType& lBc
     lBc.robin_bc.distribute(com_mod, cm_mod, cm, com_mod.msh[lBc.iM].fa[lBc.iFa]);
   }
 
+  // Communicating the energy-consistent base
+  //
+  cm.bcast(cm_mod, &lBc.ecb);
+  cm.bcast(cm_mod, &lBc.ecbFa);
+  cm.bcast(cm_mod, &lBc.ecb_moment);
+  if (lBc.ecb) {
+    lBc.ecb_weights.distribute(com_mod, cm_mod, cm, com_mod.msh[lBc.iM].fa[lBc.iFa]);
+  }
+
   // Communicating Coupled BC
   //
   if (utils::btest(lBc.bType, static_cast<int>(BoundaryConditionType::bType_Coupled))) {

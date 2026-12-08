@@ -183,6 +183,86 @@ void b_ustruct_3d(const ComMod& com_mod, const int eNoN, const double w, const V
   }
 }
 
+void b_ustruct_ecb_3d(const ComMod& com_mod, const int eNoN, const double w, const Vector<double>& N,
+    const Array<double>& Nx, const Array<double>& dl, const Vector<double>& hl, const Vector<double>& nV,
+    const Vector<double>& xg, const Vector<double>& vb, Array<double>& lR, Array3<double>& lK,
+    Array3<double>& lKd)
+{
+  const int cEq = com_mod.cEq;
+  const auto& eq = com_mod.eq[cEq];
+  const double dt = com_mod.dt;
+  const int dof = com_mod.dof;
+
+  const double af = eq.af * eq.gam*dt;
+  const double afm = af / eq.am;
+  const int s = eq.s;
+
+  Array<double> F(3,3);
+  F(0,0) = 1.0;
+  F(1,1) = 1.0;
+  F(2,2) = 1.0;
+  double h = 0.0;
+
+  for (int a = 0; a < eNoN; a++) {
+    h = h + N(a)*hl(a);
+    for (int i = 0; i < 3; i++) {
+      for (int l = 0; l < 3; l++) {
+        F(i,l) = F(i,l) + Nx(l,a)*dl(s+i,a);
+      }
+    }
+  }
+
+  const double Jac = mat_fun::mat_det(F, 3);
+  const auto Fi = mat_fun::mat_inv(F, 3);
+
+  // NxFi(i,a) = dN_a/dx_i, nFi = F^{-T} N
+  Array<double> NxFi(3,eNoN);
+  for (int a = 0; a < eNoN; a++) {
+    for (int i = 0; i < 3; i++) {
+      NxFi(i,a) = Nx(0,a)*Fi(0,i) + Nx(1,a)*Fi(1,i) + Nx(2,a)*Fi(2,i);
+    }
+  }
+
+  Vector<double> nFi(3);
+  for (int i = 0; i < 3; i++) {
+    nFi(i) = nV(0)*Fi(0,i) + nV(1)*Fi(1,i) + nV(2)*Fi(2,i);
+  }
+  const double nn = sqrt(nFi(0)*nFi(0) + nFi(1)*nFi(1) + nFi(2)*nFi(2));
+
+  // v(x) = v0 + b x (x - xbar), and C(i,j) = (b x e_j)_i = dv_i/dx_j
+  const double b[3] = {vb(3), vb(4), vb(5)};
+  const double r[3] = {xg(0) - vb(6), xg(1) - vb(7), xg(2) - vb(8)};
+  const double v[3] = {vb(0) + b[1]*r[2] - b[2]*r[1],
+                       vb(1) + b[2]*r[0] - b[0]*r[2],
+                       vb(2) + b[0]*r[1] - b[1]*r[0]};
+  const double C[3][3] = {{0.0, -b[2], b[1]}, {b[2], 0.0, -b[0]}, {-b[1], b[0], 0.0}};
+
+  // Residual: wl N_a |F^{-T} N| v_i, with wl = w J h
+  const double wl = w * Jac * h;
+
+  for (int a = 0; a < eNoN; a++) {
+    for (int i = 0; i < 3; i++) {
+      lR(i,a) = lR(i,a) + wl*N(a)*nn*v[i];
+    }
+
+    // Tangent: d(J |F^{-T} N|)/du_jb = J (NxFi(j,b) |nFi| - nFi(j) (NxFi(:,b).nFi) / |nFi|)
+    // and, with v0, b and xbar held fixed, dv_i/du_jb = C(i,j) N_b
+    for (int b_ = 0; b_ < eNoN; b_++) {
+      const double nb = NxFi(0,b_)*nFi(0) + NxFi(1,b_)*nFi(1) + NxFi(2,b_)*nFi(2);
+
+      for (int j = 0; j < 3; j++) {
+        const double dA = NxFi(j,b_)*nn - nFi(j)*nb/nn;
+
+        for (int i = 0; i < 3; i++) {
+          const double Ku = wl*af*N(a)*(v[i]*dA + nn*C[i][j]*N(b_));
+          lKd(i*3+j,a,b_) = lKd(i*3+j,a,b_) + Ku;
+          lK(i*dof+j,a,b_) = lK(i*dof+j,a,b_) + afm*Ku;
+        }
+      }
+    }
+  }
+}
+
 /// @brief Check is a constitutive model is valid for the ustruct equation.
 //
 bool constitutive_model_is_valid(consts::ConstitutiveModelType model)

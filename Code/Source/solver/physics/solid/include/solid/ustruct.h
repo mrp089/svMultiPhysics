@@ -18,6 +18,25 @@ void b_ustruct_3d(const ComMod& com_mod, const int eNoN, const double w, const V
     const Array<double>& Nx, const Array<double>& dl, const Vector<double>& hl, const Vector<double>& nV, 
     Array<double>& lR, Array3<double>& lK, Array3<double>& lKd);
 
+/// @brief Contribution of one Gauss point of the base to the residual and
+/// tangent of the energy-consistent base condition, in three dimensions.
+///
+/// The traction on the base is p w |J F^{-T} N| v(x) (Regazzoni et al. 2022,
+/// J. Comput. Phys. 457:111083), with p the cavity pressure, w a weight on the
+/// base, N the unit normal in the reference configuration and
+///   v(x) = v0 + b x (x - xbar),  v0 = int_endo J F^{-T} N dA / int_base w |J F^{-T} N| dA,
+/// so that it balances the resultant of the pressure on the endocardium and
+/// does work p dV on the volume of the cavity closed by a flat cap; b (zero in
+/// the original condition) balances its moment as well. hl holds -p w at the
+/// nodes of the element (the sign convention of the Neumann condition), xg is
+/// the current position of the Gauss point and vb = [v0, b, xbar]. v0, b and
+/// xbar are held fixed: their dependence on the displacement is left out of
+/// the tangent.
+void b_ustruct_ecb_3d(const ComMod& com_mod, const int eNoN, const double w, const Vector<double>& N,
+    const Array<double>& Nx, const Array<double>& dl, const Vector<double>& hl, const Vector<double>& nV,
+    const Vector<double>& xg, const Vector<double>& vb, Array<double>& lR, Array3<double>& lK,
+    Array3<double>& lKd);
+
 bool constitutive_model_is_valid(consts::ConstitutiveModelType model);
 
 void construct_usolid(ComMod& com_mod, CepMod& cep_mod, const mshType& lM, const SolutionStates& solutions);

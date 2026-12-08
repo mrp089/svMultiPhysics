@@ -6,6 +6,7 @@
 #include "all_fun.h"
 #include "consts.h"
 #include "lhsa.h"
+#include "mat_fun.h"
 #include "nn.h"
 #include "utils.h"
 
@@ -164,6 +165,206 @@ void b_assem_neu_bc(ComMod& com_mod, const faceType& lFa, const Vector<double>& 
 /// @param lFa 
 /// @param hg Pressure magnitude
 /// @param Dg 
+/// @brief Loop over the Gauss points of a face as b_neu_folw_p() does: for
+/// each, the shape functions N and reference gradients Nx of the volume
+/// element, the weight w (with the area element) and the reference unit
+/// normal nV are passed to fn(e, ptr, N, Nx, w, nV).
+template <typename Fn>
+static void ecb_face_loop(ComMod& com_mod, const faceType& lFa, const SolutionStates& solutions, Fn fn)
+{
+  const int nsd = com_mod.nsd;
+  const int iM = lFa.iM;
+  const auto& msh = com_mod.msh[iM];
+  const int eNoN = msh.eNoN;
+  const int eNoNb = lFa.eNoN;
+
+  Vector<int> ptr(eNoN);
+  Array<double> xl(nsd,eNoN);
+  Vector<double> N(eNoN);
+  Array<double> Nxi(nsd,eNoN);
+  Array<double> Nx(nsd,eNoN);
+
+  // Parametric coordinate to start Newton's iterations from
+  Vector<double> xi0(nsd);
+  for (int g = 0; g < msh.nG; g++) {
+    xi0 = xi0 + msh.xi.col(g);
+  }
+  xi0 = xi0 / static_cast<double>(msh.nG);
+
+  for (int e = 0; e < lFa.nEl; e++) {
+    int Ec = lFa.gE(e);
+
+    for (int a = 0; a < eNoN; a++) {
+      int Ac = msh.IEN(a,Ec);
+      ptr(a) = Ac;
+      for (int i = 0; i < nsd; i++) {
+        xl(i,a) = com_mod.x(i,Ac);
+      }
+    }
+
+    for (int g = 0; g < lFa.nG; g++) {
+      Vector<double> xp(nsd);
+      double Jac;
+
+      for (int a = 0; a < eNoNb; a++) {
+        int Ac = lFa.IEN(a,e);
+        xp = xp + com_mod.x.col(Ac) * lFa.N(a,g);
+      }
+
+      auto xi = xi0;
+      nn::get_nnx(nsd, msh.eType, eNoN, xl, msh.xib, msh.Nb, xp, xi, N, Nxi);
+
+      if (g == 0 || !msh.lShpF) {
+        Array<double> ksix(nsd,nsd);
+        nn::gnn(eNoN, nsd, nsd, Nxi, xl, Nx, Jac, ksix);
+      }
+
+      auto Nx_g = lFa.Nx.rslice(g);
+      Vector<double> nV = nn::gnnb(com_mod, lFa, e, g, Nx_g, solutions);
+      Jac = utils::norm(nV);
+      nV = nV / Jac;
+      double w = lFa.w(g)*Jac;
+
+      fn(e, ptr, N, Nx, w, nV);
+    }
+  }
+}
+
+Vector<double> ecb_face_integrals(ComMod& com_mod, const CmMod& cm_mod, const faceType& lFa,
+    const Vector<double>& wg, const SolutionStates& solutions)
+{
+  const auto& Dg = solutions.intermediate.get_displacement();
+  const int nsd = com_mod.nsd;
+  const int s = com_mod.eq[com_mod.cEq].s;
+  const int eNoN = com_mod.msh[lFa.iM].eNoN;
+
+  if (nsd != 3) {
+    throw std::runtime_error("[ecb_face_integrals] The energy-consistent base is implemented in 3D only.");
+  }
+
+  Vector<double> result(16);
+
+  ecb_face_loop(com_mod, lFa, solutions,
+      [&](int e, const Vector<int>& ptr, const Vector<double>& N, const Array<double>& Nx,
+          double w, const Vector<double>& nV) {
+    Array<double> F(3,3);
+    F(0,0) = 1.0;
+    F(1,1) = 1.0;
+    F(2,2) = 1.0;
+    double wl = 0.0;
+    double x[3] = {0.0, 0.0, 0.0};
+
+    for (int a = 0; a < eNoN; a++) {
+      int Ac = ptr(a);
+      wl = wl + N(a)*wg(Ac);
+      for (int i = 0; i < 3; i++) {
+        x[i] = x[i] + N(a)*(com_mod.x(i,Ac) + Dg(s+i,Ac));
+        for (int l = 0; l < 3; l++) {
+          F(i,l) = F(i,l) + Nx(l,a)*Dg(s+i,Ac);
+        }
+      }
+    }
+
+    double Jac = mat_fun::mat_det(F, 3);
+    auto Fi = mat_fun::mat_inv(F, 3);
+    double m[3];
+    double nn = 0.0;
+
+    for (int i = 0; i < 3; i++) {
+      double nFi = nV(0)*Fi(0,i) + nV(1)*Fi(1,i) + nV(2)*Fi(2,i);
+      m[i] = w*Jac*nFi;
+      nn = nn + nFi*nFi;
+    }
+    const double dmu = w*Jac*sqrt(nn)*wl;
+
+    for (int i = 0; i < 3; i++) {
+      result(i) = result(i) + m[i];
+      result(7+i) = result(7+i) + dmu*x[i];
+    }
+    result(3) = result(3) + dmu;
+    result(4) = result(4) + x[1]*m[2] - x[2]*m[1];
+    result(5) = result(5) + x[2]*m[0] - x[0]*m[2];
+    result(6) = result(6) + x[0]*m[1] - x[1]*m[0];
+    result(10) = result(10) + dmu*x[0]*x[0];
+    result(11) = result(11) + dmu*x[1]*x[1];
+    result(12) = result(12) + dmu*x[2]*x[2];
+    result(13) = result(13) + dmu*x[0]*x[1];
+    result(14) = result(14) + dmu*x[1]*x[2];
+    result(15) = result(15) + dmu*x[2]*x[0];
+  });
+
+  return com_mod.cm.reduce(cm_mod, result);
+}
+
+void b_neu_ecb(ComMod& com_mod, const faceType& lFa, const Vector<double>& hg, const Vector<double>& vb,
+    const SolutionStates& solutions)
+{
+  using namespace consts;
+  const auto& Dg = solutions.intermediate.get_displacement();
+
+  const int cEq = com_mod.cEq;
+  const int nsd = com_mod.nsd;
+  const int dof = com_mod.dof;
+  const int tDof = com_mod.tDof;
+  const int iM = lFa.iM;
+  const auto& msh = com_mod.msh[iM];
+  const int eNoN = msh.eNoN;
+  auto& eq = com_mod.eq[cEq];
+  auto& cDmn = com_mod.cDmn;
+
+  if (nsd != 3) {
+    throw std::runtime_error("[b_neu_ecb] The energy-consistent base is implemented in 3D only.");
+  }
+  const int cEq_s = eq.s;
+
+  Vector<double> hl(eNoN);
+  Array<double> dl(tDof,eNoN);
+  Array<double> lR(dof,eNoN);
+  Array3<double> lK(dof*dof,eNoN,eNoN);
+  Array3<double> lKd(dof*nsd,eNoN,eNoN);
+  int e_cur = -1;
+  Vector<int> ptr_cur(eNoN);
+
+  auto assemble = [&]() {
+    if (e_cur >= 0) {
+      ustruct::ustruct_do_assem(com_mod, eNoN, ptr_cur, lKd, lK, lR);
+    }
+  };
+
+  ecb_face_loop(com_mod, lFa, solutions,
+      [&](int e, const Vector<int>& ptr, const Vector<double>& N, const Array<double>& Nx,
+          double w, const Vector<double>& nV) {
+    if (e != e_cur) {
+      assemble();
+      e_cur = e;
+      ptr_cur = ptr;
+      cDmn = all_fun::domain(com_mod, msh, cEq, lFa.gE(e));  // Changes global
+      if (eq.dmn[cDmn].phys != EquationType::phys_ustruct) {
+        throw std::runtime_error("[b_neu_ecb] The energy-consistent base is implemented for ustruct only.");
+      }
+      lR = 0.0;
+      lK = 0.0;
+      lKd = 0.0;
+      for (int a = 0; a < eNoN; a++) {
+        int Ac = ptr(a);
+        hl(a) = hg(Ac);
+        for (int i = 0; i < tDof; i++) {
+          dl(i,a) = Dg(i,Ac);
+        }
+      }
+    }
+    Vector<double> xg(3);
+    for (int a = 0; a < eNoN; a++) {
+      int Ac = ptr(a);
+      for (int i = 0; i < 3; i++) {
+        xg(i) = xg(i) + N(a)*(com_mod.x(i,Ac) + Dg(cEq_s+i,Ac));
+      }
+    }
+    ustruct::b_ustruct_ecb_3d(com_mod, eNoN, w, N, Nx, dl, hl, nV, xg, vb, lR, lK, lKd);
+  });
+  assemble();
+}
+
 void b_neu_folw_p(ComMod& com_mod, const bcType& lBc, const faceType& lFa, const Vector<double>& hg, const SolutionStates& solutions)
 {
   using namespace consts;

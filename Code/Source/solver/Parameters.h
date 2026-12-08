@@ -874,6 +874,9 @@ class BoundaryConditionParameters : public ParameterLists
     Parameter<double> damping;
     Parameter<double> distal_pressure;
     VectorParameter<int> effective_direction;
+    Parameter<std::string> energy_consistent_base_face;
+    Parameter<bool> energy_consistent_base_moment;
+    Parameter<std::string> energy_consistent_base_weights_file_path;
     Parameter<bool> follower_pressure_load;
     Parameter<std::string> fourier_coefficients_file_path;
 

@@ -540,7 +540,65 @@ void read_bc(Simulation* simulation, EquationParameters* eq_params, eqType& lEq,
     }
   }
 
-  
+
+  // Energy-consistent base: a Neumann condition whose traction closes the
+  // cavity bounded by an endocardial face of the same mesh.
+  lBc.ecb = false;
+  lBc.ecbFa = -1;
+  lBc.ecb_moment = false;
+  if (bc_params->energy_consistent_base_moment.defined() && !bc_params->energy_consistent_base_face.defined()) {
+    throw std::runtime_error("[read_bc] Energy_consistent_base_moment needs Energy_consistent_base_face.");
+  }
+  if (bc_params->energy_consistent_base_face.defined()) {
+    auto& msh = com_mod.msh[lBc.iM];
+    const auto& face = msh.fa[lBc.iFa];
+    auto endo_name = bc_params->energy_consistent_base_face.value();
+
+    if (!std::set<std::string>{"Neumann", "Neu"}.count(bc_type)) {
+      throw std::runtime_error("[read_bc] Energy_consistent_base_face on face '" + face.name +
+          "' needs a Neumann boundary condition.");
+    }
+    if (lEq.phys != Equation_ustruct || com_mod.nsd != 3) {
+      throw std::runtime_error("[read_bc] Energy_consistent_base_face on face '" + face.name +
+          "' is implemented for the 3D ustruct equation only.");
+    }
+    if (bc_params->undeforming_neu_face.value()) {
+      throw std::runtime_error("[read_bc] Energy_consistent_base_face on face '" + face.name +
+          "' cannot be combined with Undeforming_neu_face.");
+    }
+    for (int iFa = 0; iFa < msh.nFa; iFa++) {
+      if (msh.fa[iFa].name == endo_name) {
+        lBc.ecbFa = iFa;
+      }
+    }
+    if (lBc.ecbFa < 0 || lBc.ecbFa == lBc.iFa) {
+      throw std::runtime_error("[read_bc] Energy_consistent_base_face '" + endo_name +
+          "' of face '" + face.name + "' is not another face of mesh '" + msh.name + "'.");
+    }
+    lBc.ecb = true;
+    lBc.ecb_moment = bc_params->energy_consistent_base_moment.value();
+
+    if (bc_params->energy_consistent_base_weights_file_path.defined()) {
+      lBc.ecb_weights = BoundaryCondition(bc_params->energy_consistent_base_weights_file_path.value(),
+          {"Weight"}, {}, face, simulation->logger);
+      double total = 0.0;
+      for (int a = 0; a < face.nNo; a++) {
+        double wa = lBc.ecb_weights.get_value("Weight", a);
+        if (!(wa >= 0.0)) {
+          throw std::runtime_error("[read_bc] Negative Weight in '" +
+              bc_params->energy_consistent_base_weights_file_path.value() + "'.");
+        }
+        total += wa;
+      }
+      if (total <= 0.0) {
+        throw std::runtime_error("[read_bc] All weights are zero in '" +
+            bc_params->energy_consistent_base_weights_file_path.value() + "'.");
+      }
+    } else {
+      lBc.ecb_weights = BoundaryCondition({{"Weight", 1.0}}, {}, face, simulation->logger);
+    }
+  }
+
   // Coupled BC (svZeroDSolver or svOneDSolver via CoupledBoundaryCondition)
   bool is_coupled_dir = false;
   if (utils::btest(lBc.bType, enum_int(BoundaryConditionType::bType_Coupled))) {
