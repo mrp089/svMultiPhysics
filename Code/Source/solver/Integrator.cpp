@@ -1311,7 +1311,7 @@ void Integrator::finalize_iteration()
   dmsg << "l4: " << l4;
   #endif
 
-  if (l1 || ((l2 || l3) && l4 && eq.ecb_ok)) {
+  if (l1 || ((l2 || l3) && l4)) {
     eq.ok = true;
     #ifdef debug_corrector
     dmsg << "eq.ok: " << eq.ok;

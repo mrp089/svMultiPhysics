@@ -97,12 +97,47 @@ void fsils_solve(FSILS_lhsType& lhs, FSILS_lsType& ls, const int dof, Array<doub
   // Modifies Val and R.
   //
 
+  // Low-rank terms: to the order of the linear solver
+  const int nk = lhs.lowrank_U.size();
+  if (nk != static_cast<int>(lhs.lowrank_V.size())) {
+    throw std::runtime_error("[fsils_solve] Low-rank terms need as many U as V.");
+  }
+  if (nk > 0 && ls.LS_type != LinearSolverType::LS_TYPE_GMRES) {
+    throw std::runtime_error("[fsils_solve] Low-rank terms of the matrix need the GMRES linear solver.");
+  }
+  for (int k = 0; k < nk; k++) {
+    for (auto* M : {&lhs.lowrank_U[k], &lhs.lowrank_V[k]}) {
+      if (M->nrows() != dof || M->ncols() != nNo) {
+        throw std::runtime_error("[fsils_solve] A low-rank term is not dof x nNo.");
+      }
+      Array<double> mapped(dof,nNo);
+      for (int a = 0; a < nNo; a++) {
+        for (int i = 0; i < dof; i++) {
+          mapped(i,lhs.map(a)) = (*M)(i,a);
+        }
+      }
+      *M = mapped;
+    }
+  }
+
   if (prec == PreconditionerType::PREC_FSILS) {
     precond::precond_diag(lhs, lhs.rowPtr, lhs.colPtr, lhs.diagPtr, dof, Val, R, Wc);
   } else if (prec == PreconditionerType::PREC_RCS) {
     precond::precond_rcs(lhs, lhs.rowPtr, lhs.colPtr, lhs.diagPtr, dof, Val, R, Wr, Wc);
   } else {
     //PRINT *, "This linear solver and preconditioner combination is not supported."
+  }
+
+  // Low-rank terms: scaled as the matrix, rows by Wr (Wc for the diagonal
+  // preconditioner, which scales both sides alike) and columns by Wc
+  if (nk > 0 && (prec == PreconditionerType::PREC_FSILS || prec == PreconditionerType::PREC_RCS)) {
+    const auto& Wrow = (prec == PreconditionerType::PREC_RCS) ? Wr : Wc;
+    for (int k = 0; k < nk; k++) {
+      for (int i = 0; i < Wc.size(); i++) {
+        lhs.lowrank_U[k](i) = lhs.lowrank_U[k](i) * Wrow(i);
+        lhs.lowrank_V[k](i) = lhs.lowrank_V[k](i) * Wc(i);
+      }
+    }
   }
 
   // Solve for 'R'.
@@ -163,6 +198,9 @@ void fsils_solve(FSILS_lhsType& lhs, FSILS_lsType& ls, const int dof, Array<doub
       Ri(i,a) = R(i,lhs.map(a));
     }
   }
+
+  lhs.lowrank_U.clear();
+  lhs.lowrank_V.clear();
 }
 
 };

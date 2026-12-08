@@ -129,4 +129,36 @@ void compute_coupled_face_norms(FSILS_lhsType &lhs, const int num_components) {
     }
   }
 }
+void add_lowrank_mul(const FSILS_lhsType &lhs, const Array<double> &X, Array<double> &Y) {
+  const int nk = lhs.lowrank_U.size();
+  if (nk == 0) {
+    return;
+  }
+
+  Vector<double> S(nk);
+  for (int k = 0; k < nk; k++) {
+    const auto &V = lhs.lowrank_V[k];
+    const int nc = std::min(V.nrows(), X.nrows());
+    double s = 0.0;
+    for (int a = 0; a < lhs.mynNo; a++) {
+      for (int i = 0; i < nc; i++) {
+        s += V(i, a) * X(i, a);
+      }
+    }
+    S(k) = s;
+  }
+
+  bcast::fsils_bcast_v(nk, S, lhs.commu);
+
+  for (int k = 0; k < nk; k++) {
+    const auto &U = lhs.lowrank_U[k];
+    const int nc = std::min(U.nrows(), Y.nrows());
+    for (int a = 0; a < lhs.nNo; a++) {
+      for (int i = 0; i < nc; i++) {
+        Y(i, a) = Y(i, a) + U(i, a) * S(k);
+      }
+    }
+  }
+}
+
 };

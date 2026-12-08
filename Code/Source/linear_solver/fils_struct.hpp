@@ -208,6 +208,15 @@ class FSILS_lhsType
     std::vector<FSILS_cSType> cS;
 
     std::vector<FSILS_faceType> face;
+
+    /// Low-rank terms U_k V_k^T of the matrix (dof x nNo each)       (IN)
+    ///
+    /// The caller gives them in its own node order, assembled (summed
+    /// over the processes at shared nodes); fsils_solve() maps them to
+    /// the order of the linear solver, scales them with the
+    /// preconditioner, applies them in the products of GMRES and clears
+    /// them.
+    std::vector<Array<double>> lowrank_U, lowrank_V;
 };
 
 class FSILS_subLsType 

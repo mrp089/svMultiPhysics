@@ -66,6 +66,25 @@ Vector<double> ecb_face_integrals(ComMod& com_mod, const CmMod& cm_mod, const fa
 ///   the velocity are read.
 void fsi_ls_upd(ComMod& com_mod, const bcType& lBc, const faceType& lFa, const SolutionStates& solutions);
 
+/// @brief State of an energy-consistent base from the current iterate, and the
+/// low-rank terms of the tangent that its dependence on the displacement gives.
+///
+/// The state vb = [v0, b, xbar] (9 entries) of the traction p w |J F^{-T} N|
+/// (v0 + b x (x - xbar)): v0 = A / W, xbar = S1 / W and, with moment, b from
+/// J b = Mend - xbar x A, where A = int_endo J F^{-T} N dA, Mend = int_endo x x
+/// J F^{-T} N dA, W = int_base dmu, S1 = int_base x dmu, J the moment of
+/// inertia of dmu = w |J F^{-T} N| dA about xbar (b = 0 without moment). For
+/// each entry k of the state that the traction depends on, U[k] = afm af
+/// dR/dvb_k (R the residual of the base, assembled at all nodes) and V[k] =
+/// dvb_k/du (assembled), both com_mod.dof x tnNo: the exact tangent of the
+/// condition is the local one plus sum_k U[k] V[k]^T.
+///
+/// @param[in] wg weights at the nodes of the base (zero elsewhere)
+/// @param[in] hg -p w at the nodes of the base (the Neumann convention)
+void ecb_state_and_lowrank(ComMod& com_mod, const CmMod& cm_mod, const faceType& base, const faceType& endo,
+    const Vector<double>& wg, const Vector<double>& hg, const bool moment, const SolutionStates& solutions,
+    Vector<double>& vb, std::vector<Array<double>>& U, std::vector<Array<double>>& V);
+
 void global_eq_assem(ComMod& com_mod, CepMod& cep_mod, const mshType& lM, const SolutionStates& solutions);
 
 };

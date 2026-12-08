@@ -13,6 +13,10 @@
 
 LHSCtx plhs;       /* PETSc lhs */
 LSCtx *psol;       /* PETSc solver */
+
+/* Low-rank terms U V^T of the matrix of the next solve (petsc_set_lowrank) */
+static PetscInt lr_dof = 0;
+static std::vector<const PetscReal*> lr_U, lr_V;
 PetscLogStage stages[6];  /* performance tuning. */
 
 /*
@@ -264,6 +268,17 @@ void petsc_set_values(const PetscInt dof, const PetscInt iEq, const PetscReal *R
 }
 
 /*
+    Low-rank terms of the matrix of the next solve.
+*/
+void petsc_set_lowrank(const PetscInt dof, const std::vector<const PetscReal*> &U,
+                       const std::vector<const PetscReal*> &V)
+{
+    lr_dof = dof;
+    lr_U = U;
+    lr_V = V;
+}
+
+/*
     Solve the linear system.
 */
 void petsc_solve(PetscReal *resNorm,  PetscReal *initNorm,  PetscReal *dB, 
@@ -285,7 +300,47 @@ void petsc_solve(PetscReal *resNorm,  PetscReal *initNorm,  PetscReal *dB,
     na = maxIter;
     PetscMalloc1(na, &a);
     PetscTime(&ts);
-    KSPSetOperators(psol[cEq].ksp, psol[cEq].A, psol[cEq].A);
+
+    /* Low-rank terms: solve with A + U V^T, precondition with A */
+    Mat Ulr = NULL, Vlr = NULL, Llr = NULL;
+    const PetscInt nk = lr_U.size();
+    if (nk > 0) {
+        PetscInt m, rstart, rend;
+        MatGetLocalSize(psol[cEq].A, &m, NULL);
+        MatGetOwnershipRange(psol[cEq].A, &rstart, &rend);
+        for (Mat* M : {&Ulr, &Vlr}) {
+            MatCreateDense(MPI_COMM_WORLD, m, PETSC_DECIDE, PETSC_DETERMINE, nk, NULL, M);
+            MatZeroEntries(*M);
+        }
+        /* Dirichlet dofs: no low-rank coupling (A has the identity there) */
+        std::set<PetscInt> dir(psol[cEq].DirBC, psol[cEq].DirBC + psol[cEq].DirPts);
+        for (PetscInt k = 0; k < nk; k++) {
+            for (PetscInt i = 0; i < plhs.mynNo; i++) {
+                const PetscInt indx = plhs.map[i];
+                for (PetscInt j = 0; j < dof; j++) {
+                    const PetscInt row = dof*plhs.ltg[i] + j;
+                    if (dir.count(row)) {
+                        continue;
+                    }
+                    MatSetValue(Ulr, row, k, lr_U[k][indx*lr_dof + j], INSERT_VALUES);
+                    MatSetValue(Vlr, row, k, lr_V[k][indx*lr_dof + j], INSERT_VALUES);
+                }
+            }
+        }
+        for (Mat M : {Ulr, Vlr}) {
+            MatAssemblyBegin(M, MAT_FINAL_ASSEMBLY);
+            MatAssemblyEnd(M, MAT_FINAL_ASSEMBLY);
+        }
+        /* Row and column scaling of the RCS preconditioner */
+        if (psol[cEq].rcs) {
+            MatDiagonalScale(Ulr, psol[cEq].Dr, NULL);
+            MatDiagonalScale(Vlr, psol[cEq].Dc, NULL);
+        }
+        MatCreateLRC(psol[cEq].A, Ulr, NULL, Vlr, &Llr);
+        KSPSetOperators(psol[cEq].ksp, Llr, psol[cEq].A);
+    } else {
+        KSPSetOperators(psol[cEq].ksp, psol[cEq].A, psol[cEq].A);
+    }
 
     /* Calculate residual for direct solver. KSP uses preconditioned norm. */
     PetscObjectTypeCompare((PetscObject)psol[cEq].ksp, KSPPREONLY, &usepreonly);
@@ -298,6 +353,15 @@ void petsc_solve(PetscReal *resNorm,  PetscReal *initNorm,  PetscReal *dB,
 
     KSPSetUp(psol[cEq].ksp);
     KSPSolve(psol[cEq].ksp, psol[cEq].b, psol[cEq].b);
+
+    if (nk > 0) {
+        KSPSetOperators(psol[cEq].ksp, psol[cEq].A, psol[cEq].A);
+        MatDestroy(&Llr);
+        MatDestroy(&Ulr);
+        MatDestroy(&Vlr);
+        lr_U.clear();
+        lr_V.clear();
+    }
 
     /* Rescale solution for RCS preconditioner */
     if (psol[cEq].rcs){
@@ -1173,6 +1237,16 @@ void PetscLinearAlgebra::PetscImpl::solve(ComMod& com_mod, eqType& lEq, const Ve
 
   petsc_set_values(com_mod.dof, com_mod.cEq, com_mod.R.data(), com_mod.Val.data(), W_.data(),
       pressure_load_.data(), flowrate_derivative_.data());
+
+  // Low-rank terms of the matrix (energy-consistent bases)
+  {
+    std::vector<const PetscReal*> U, V;
+    for (size_t k = 0; k < com_mod.lowrank_U.size(); k++) {
+      U.push_back(com_mod.lowrank_U[k].data());
+      V.push_back(com_mod.lowrank_V[k].data());
+    }
+    petsc_set_lowrank(com_mod.dof, U, V);
+  }
 
   petsc_solve(&lEq.FSILS.RI.fNorm, &lEq.FSILS.RI.iNorm, &lEq.FSILS.RI.dB,
               &lEq.FSILS.RI.callD, &lEq.FSILS.RI.success, &lEq.FSILS.RI.itr,

@@ -123,6 +123,10 @@ void FsilsLinearAlgebra::solve(ComMod& com_mod, eqType& lEq, const Vector<int>& 
   auto& Val = com_mod.Val;
   auto preconditioner = lEq.linear_algebra_preconditioner;
 
+  // Low-rank terms of the matrix (energy-consistent bases), applied in GMRES
+  lhs.lowrank_U = com_mod.lowrank_U;
+  lhs.lowrank_V = com_mod.lowrank_V;
+
   fsi_linear_solver::fsils_solve(lhs, lEq.FSILS, dof, R, Val, preconditioner, incL, res);
 }
 

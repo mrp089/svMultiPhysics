@@ -144,6 +144,7 @@ void gmres(fsi_linear_solver::FSILS_lhsType &lhs,
       spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof,  Val, X, u_slice);
 
       add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, u_slice);
+      add_bc_mul::add_lowrank_mul(lhs, X, u_slice);
 
       ls.itr = ls.itr + 1;
       u.set_slice(0, R - u_slice);
@@ -194,6 +195,7 @@ void gmres(fsi_linear_solver::FSILS_lhsType &lhs,
       spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof,  Val, u_slice, u_slice_1);
 
       add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, u_slice, u_slice_1);
+      add_bc_mul::add_lowrank_mul(lhs, u_slice, u_slice_1);
 
       ls.itr = ls.itr + 1;
 
@@ -505,6 +507,7 @@ void gmres_v(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
     spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof,  Val, X, u_slice);
 
     add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, X, u_slice);
+      add_bc_mul::add_lowrank_mul(lhs, X, u_slice);
 
     u_slice = R - u_slice;
 
@@ -538,6 +541,7 @@ void gmres_v(fsi_linear_solver::FSILS_lhsType& lhs, fsi_linear_solver::FSILS_sub
       spar_mul::fsils_spar_mul_vv(lhs, lhs.rowPtr, lhs.colPtr, dof,  Val, u_slice, u_slice_1);
 
       add_bc_mul::add_bc_mul(lhs, BcopType::BCOP_TYPE_ADD, u_slice, u_slice_1);
+      add_bc_mul::add_lowrank_mul(lhs, u_slice, u_slice_1);
 
       for (auto& face : lhs.face) {
         if (face.coupledFlag && flag) {

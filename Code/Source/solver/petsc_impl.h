@@ -138,6 +138,13 @@ void petsc_solve(PetscReal *resNorm,  PetscReal *initNorm,  PetscReal *dB,
     PetscReal *R, const PetscInt maxIter, const PetscInt dof, 
     const PetscInt iEq);
 
+/// @brief Low-rank terms sum_k U[k] V[k]^T of the matrix of the next solve
+/// (energy-consistent bases): each U[k], V[k] has dof values per local node
+/// in svFSI's order (O1), assembled. petsc_solve() solves with the matrix
+/// A + U V^T (MatCreateLRC), the preconditioner from A, and forgets them.
+void petsc_set_lowrank(const PetscInt dof, const std::vector<const PetscReal*> &U,
+                       const std::vector<const PetscReal*> &V);
+
 void petsc_destroy_all(const PetscInt);
 
 PetscErrorCode petsc_create_lhs(const PetscInt, const PetscInt, const PetscInt,  

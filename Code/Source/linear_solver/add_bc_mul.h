@@ -44,4 +44,9 @@ void add_bc_mul(const FSILS_lhsType& lhs, const BcopType op_Type, const Array<do
 ///   norm, starting from the first.
 void compute_coupled_face_norms(FSILS_lhsType& lhs, const int num_components);
 
+/// @brief Add the low-rank terms of the matrix to a matrix-vector product:
+/// Y += sum_k lowrank_U[k] (lowrank_V[k] . X), the scalar products over the
+/// nodes that this process owns, summed over the processes.
+void add_lowrank_mul(const FSILS_lhsType& lhs, const Array<double>& X, Array<double>& Y);
+
 };

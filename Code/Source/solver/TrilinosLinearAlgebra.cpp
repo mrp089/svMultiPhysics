@@ -175,6 +175,9 @@ void TrilinosLinearAlgebra::set_preconditioner(consts::PreconditionerType prec_t
 /// @brief Solve a system of linear equations.
 void TrilinosLinearAlgebra::solve(ComMod& com_mod, eqType& lEq, const Vector<int>& incL, const Vector<double>& res)
 {
+  if (!com_mod.lowrank_U.empty()) {
+    throw std::runtime_error("[solve] The energy-consistent base needs the FSILS linear algebra.");
+  }
   //std::cout << "[TrilinosLinearAlgebra::solve] solve " << std::endl;
   if (assembly_type == consts::LinearAlgebraType::trilinos) {
     impl->solve_assembled(com_mod, lEq, incL, res);

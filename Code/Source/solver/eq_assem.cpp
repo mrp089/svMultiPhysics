@@ -296,6 +296,290 @@ Vector<double> ecb_face_integrals(ComMod& com_mod, const CmMod& cm_mod, const fa
   return com_mod.cm.reduce(cm_mod, result);
 }
 
+void ecb_state_and_lowrank(ComMod& com_mod, const CmMod& cm_mod, const faceType& base, const faceType& endo,
+    const Vector<double>& wg, const Vector<double>& hg, const bool moment, const SolutionStates& solutions,
+    Vector<double>& vb, std::vector<Array<double>>& U, std::vector<Array<double>>& V)
+{
+  using namespace consts;
+  const auto& Dg = solutions.intermediate.get_displacement();
+  const int nsd = com_mod.nsd;
+  const int dof = com_mod.dof;
+  const int tnNo = com_mod.tnNo;
+  const auto& eq = com_mod.eq[com_mod.cEq];
+  const int s = eq.s;
+  const int eNoN = com_mod.msh[base.iM].eNoN;
+  const double af = eq.af * eq.gam * com_mod.dt;
+  const double afm = af / eq.am;
+
+  if (nsd != 3) {
+    throw std::runtime_error("[ecb_state_and_lowrank] The energy-consistent base is implemented in 3D only.");
+  }
+
+  // Kinematics at a Gauss point of a face
+  struct Point {
+    double J, nn, x[3], nFi[3];
+    Array<double> NxFi;
+  };
+  auto point = [&](const Vector<int>& ptr, const Vector<double>& N, const Array<double>& Nx,
+                   const Vector<double>& nV) {
+    Point p;
+    Array<double> F(3,3);
+    F(0,0) = 1.0;
+    F(1,1) = 1.0;
+    F(2,2) = 1.0;
+    for (int i = 0; i < 3; i++) {
+      p.x[i] = 0.0;
+    }
+    for (int a = 0; a < eNoN; a++) {
+      int Ac = ptr(a);
+      for (int i = 0; i < 3; i++) {
+        p.x[i] += N(a)*(com_mod.x(i,Ac) + Dg(s+i,Ac));
+        for (int l = 0; l < 3; l++) {
+          F(i,l) = F(i,l) + Nx(l,a)*Dg(s+i,Ac);
+        }
+      }
+    }
+    p.J = mat_fun::mat_det(F, 3);
+    auto Fi = mat_fun::mat_inv(F, 3);
+    p.NxFi.resize(3,eNoN);
+    for (int a = 0; a < eNoN; a++) {
+      for (int i = 0; i < 3; i++) {
+        p.NxFi(i,a) = Nx(0,a)*Fi(0,i) + Nx(1,a)*Fi(1,i) + Nx(2,a)*Fi(2,i);
+      }
+    }
+    double nn = 0.0;
+    for (int i = 0; i < 3; i++) {
+      p.nFi[i] = nV(0)*Fi(0,i) + nV(1)*Fi(1,i) + nV(2)*Fi(2,i);
+      nn += p.nFi[i]*p.nFi[i];
+    }
+    p.nn = sqrt(nn);
+    return p;
+  };
+
+  // Integrals and their derivatives with respect to the nodal displacements:
+  // q = [A (3), Mend (3), W, S1 (3), S2 (6: 00 11 22 01 12 20)], dq[k](j,a)
+  Vector<double> q(16);
+  std::vector<Array<double>> dq(16, Array<double>(3,tnNo));
+
+  ecb_face_loop(com_mod, endo, solutions,
+      [&](int e, const Vector<int>& ptr, const Vector<double>& N, const Array<double>& Nx,
+          double w, const Vector<double>& nV) {
+    auto p = point(ptr, N, Nx, nV);
+    double m[3] = {p.J*p.nFi[0], p.J*p.nFi[1], p.J*p.nFi[2]};
+    for (int k = 0; k < 3; k++) {
+      q(k) += w*m[k];
+    }
+    q(3) += w*(p.x[1]*m[2] - p.x[2]*m[1]);
+    q(4) += w*(p.x[2]*m[0] - p.x[0]*m[2]);
+    q(5) += w*(p.x[0]*m[1] - p.x[1]*m[0]);
+
+    for (int b = 0; b < eNoN; b++) {
+      int Bc = ptr(b);
+      for (int j = 0; j < 3; j++) {
+        // dm_k/du_jb = J (NxFi(j,b) nFi(k) - nFi(j) NxFi(k,b)), dx/du_jb = e_j N_b
+        double dm[3];
+        for (int k = 0; k < 3; k++) {
+          dm[k] = p.J*(p.NxFi(j,b)*p.nFi[k] - p.nFi[j]*p.NxFi(k,b));
+          dq[k](j,Bc) += w*dm[k];
+        }
+        double dx[3] = {0.0, 0.0, 0.0};
+        dx[j] = N(b);
+        dq[3](j,Bc) += w*(dx[1]*m[2] - dx[2]*m[1] + p.x[1]*dm[2] - p.x[2]*dm[1]);
+        dq[4](j,Bc) += w*(dx[2]*m[0] - dx[0]*m[2] + p.x[2]*dm[0] - p.x[0]*dm[2]);
+        dq[5](j,Bc) += w*(dx[0]*m[1] - dx[1]*m[0] + p.x[0]*dm[1] - p.x[1]*dm[0]);
+      }
+    }
+  });
+
+  ecb_face_loop(com_mod, base, solutions,
+      [&](int e, const Vector<int>& ptr, const Vector<double>& N, const Array<double>& Nx,
+          double w, const Vector<double>& nV) {
+    auto p = point(ptr, N, Nx, nV);
+    double wl = 0.0;
+    for (int a = 0; a < eNoN; a++) {
+      wl += N(a)*wg(ptr(a));
+    }
+    const double mu = w*wl*p.J*p.nn;
+    const double* x = p.x;
+    q(6) += mu;
+    for (int c = 0; c < 3; c++) {
+      q(7+c) += mu*x[c];
+    }
+    q(10) += mu*x[0]*x[0];
+    q(11) += mu*x[1]*x[1];
+    q(12) += mu*x[2]*x[2];
+    q(13) += mu*x[0]*x[1];
+    q(14) += mu*x[1]*x[2];
+    q(15) += mu*x[2]*x[0];
+
+    for (int b = 0; b < eNoN; b++) {
+      int Bc = ptr(b);
+      const double nb = p.NxFi(0,b)*p.nFi[0] + p.NxFi(1,b)*p.nFi[1] + p.NxFi(2,b)*p.nFi[2];
+      for (int j = 0; j < 3; j++) {
+        // d(J |F^{-T} N|)/du_jb, dx/du_jb = e_j N_b
+        const double dmu = w*wl*p.J*(p.NxFi(j,b)*p.nn - p.nFi[j]*nb/p.nn);
+        double dx[3] = {0.0, 0.0, 0.0};
+        dx[j] = N(b);
+        dq[6](j,Bc) += dmu;
+        for (int c = 0; c < 3; c++) {
+          dq[7+c](j,Bc) += dmu*x[c] + mu*dx[c];
+        }
+        dq[10](j,Bc) += dmu*x[0]*x[0] + mu*2.0*dx[0]*x[0];
+        dq[11](j,Bc) += dmu*x[1]*x[1] + mu*2.0*dx[1]*x[1];
+        dq[12](j,Bc) += dmu*x[2]*x[2] + mu*2.0*dx[2]*x[2];
+        dq[13](j,Bc) += dmu*x[0]*x[1] + mu*(dx[0]*x[1] + x[0]*dx[1]);
+        dq[14](j,Bc) += dmu*x[1]*x[2] + mu*(dx[1]*x[2] + x[1]*dx[2]);
+        dq[15](j,Bc) += dmu*x[2]*x[0] + mu*(dx[2]*x[0] + x[2]*dx[0]);
+      }
+    }
+  });
+
+  q = com_mod.cm.reduce(cm_mod, q);
+  for (auto& d : dq) {
+    all_fun::commu(com_mod, d);
+  }
+
+  // State
+  const double W = q(6);
+  if (!(W > 0.0)) {
+    throw std::runtime_error("[ecb_state_and_lowrank] The weighted area of the energy-consistent base '" +
+        base.name + "' is not positive.");
+  }
+  const double A[3] = {q(0), q(1), q(2)};
+  const double Me[3] = {q(3), q(4), q(5)};
+  const double xb[3] = {q(7)/W, q(8)/W, q(9)/W};
+  double bv[3] = {0.0, 0.0, 0.0};
+  Array<double> Jm(3,3), Ji(3,3);
+  auto S2 = [&](const Vector<double>& v, int i, int j) {
+    static const int idx[3][3] = {{10, 13, 15}, {13, 11, 14}, {15, 14, 12}};
+    return v(idx[i][j]);
+  };
+  if (moment) {
+    const double tr = q(10) + q(11) + q(12);
+    const double xx = xb[0]*xb[0] + xb[1]*xb[1] + xb[2]*xb[2];
+    for (int i = 0; i < 3; i++) {
+      for (int j = 0; j < 3; j++) {
+        Jm(i,j) = (i == j ? tr - W*xx : 0.0) - (S2(q,i,j) - W*xb[i]*xb[j]);
+      }
+    }
+    Ji = mat_fun::mat_inv(Jm, 3);
+    const double rhs[3] = {Me[0] - (xb[1]*A[2] - xb[2]*A[1]),
+                           Me[1] - (xb[2]*A[0] - xb[0]*A[2]),
+                           Me[2] - (xb[0]*A[1] - xb[1]*A[0])};
+    for (int i = 0; i < 3; i++) {
+      bv[i] = Ji(i,0)*rhs[0] + Ji(i,1)*rhs[1] + Ji(i,2)*rhs[2];
+    }
+  }
+  vb.resize(9);
+  for (int i = 0; i < 3; i++) {
+    vb(i) = A[i]/W;
+    vb(3+i) = bv[i];
+    vb(6+i) = xb[i];
+  }
+
+  // V: derivatives of the state (only v0 without moment)
+  const int nk = moment ? 9 : 3;
+  V.assign(nk, Array<double>(dof,tnNo));
+  Vector<double> d(16);
+  for (int a = 0; a < tnNo; a++) {
+    for (int j = 0; j < 3; j++) {
+      bool any = false;
+      for (int k = 0; k < 16; k++) {
+        d(k) = dq[k](j,a);
+        any = any || (d(k) != 0.0);
+      }
+      if (!any) {
+        continue;
+      }
+      const double dW = d(6);
+      double dv0[3], dxb[3];
+      for (int i = 0; i < 3; i++) {
+        dv0[i] = d(i)/W - A[i]*dW/(W*W);
+        dxb[i] = d(7+i)/W - q(7+i)*dW/(W*W);
+        V[i](j,a) = dv0[i];
+      }
+      if (!moment) {
+        continue;
+      }
+      const double dtr = d(10) + d(11) + d(12);
+      const double xx = xb[0]*xb[0] + xb[1]*xb[1] + xb[2]*xb[2];
+      const double xdx = xb[0]*dxb[0] + xb[1]*dxb[1] + xb[2]*dxb[2];
+      double dJ[3][3];
+      for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+          dJ[r][c] = (r == c ? dtr - dW*xx - 2.0*W*xdx : 0.0)
+                   - (S2(d,r,c) - dW*xb[r]*xb[c] - W*(dxb[r]*xb[c] + xb[r]*dxb[c]));
+        }
+      }
+      const double dA[3] = {d(0), d(1), d(2)};
+      double t[3];
+      t[0] = d(3) - (dxb[1]*A[2] - dxb[2]*A[1]) - (xb[1]*dA[2] - xb[2]*dA[1]);
+      t[1] = d(4) - (dxb[2]*A[0] - dxb[0]*A[2]) - (xb[2]*dA[0] - xb[0]*dA[2]);
+      t[2] = d(5) - (dxb[0]*A[1] - dxb[1]*A[0]) - (xb[0]*dA[1] - xb[1]*dA[0]);
+      for (int r = 0; r < 3; r++) {
+        t[r] -= dJ[r][0]*bv[0] + dJ[r][1]*bv[1] + dJ[r][2]*bv[2];
+      }
+      for (int i = 0; i < 3; i++) {
+        V[3+i](j,a) = Ji(i,0)*t[0] + Ji(i,1)*t[1] + Ji(i,2)*t[2];
+        V[6+i](j,a) = dxb[i];
+      }
+    }
+  }
+
+  // U: derivatives of the residual of the base with respect to the state,
+  // times afm af (the factor of the tangent of ustruct)
+  std::vector<Array<double>> G(nk, Array<double>(3,tnNo));
+  ecb_face_loop(com_mod, base, solutions,
+      [&](int e, const Vector<int>& ptr, const Vector<double>& N, const Array<double>& Nx,
+          double w, const Vector<double>& nV) {
+    auto p = point(ptr, N, Nx, nV);
+    double h = 0.0;
+    for (int a = 0; a < eNoN; a++) {
+      h += N(a)*hg(ptr(a));
+    }
+    const double wl = w*p.J*h*p.nn;
+    const double r[3] = {p.x[0] - xb[0], p.x[1] - xb[1], p.x[2] - xb[2]};
+    for (int k = 0; k < nk; k++) {
+      double dv[3] = {0.0, 0.0, 0.0};
+      if (k < 3) {
+        dv[k] = 1.0;
+      } else if (k < 6) {
+        // e_j x r
+        const int jj = k - 3;
+        double ej[3] = {0.0, 0.0, 0.0};
+        ej[jj] = 1.0;
+        dv[0] = ej[1]*r[2] - ej[2]*r[1];
+        dv[1] = ej[2]*r[0] - ej[0]*r[2];
+        dv[2] = ej[0]*r[1] - ej[1]*r[0];
+      } else {
+        // -(b x e_j)
+        const int jj = k - 6;
+        double ej[3] = {0.0, 0.0, 0.0};
+        ej[jj] = 1.0;
+        dv[0] = -(bv[1]*ej[2] - bv[2]*ej[1]);
+        dv[1] = -(bv[2]*ej[0] - bv[0]*ej[2]);
+        dv[2] = -(bv[0]*ej[1] - bv[1]*ej[0]);
+      }
+      for (int a = 0; a < eNoN; a++) {
+        int Ac = ptr(a);
+        for (int i = 0; i < 3; i++) {
+          G[k](i,Ac) += wl*N(a)*dv[i];
+        }
+      }
+    }
+  });
+
+  U.assign(nk, Array<double>(dof,tnNo));
+  for (int k = 0; k < nk; k++) {
+    all_fun::commu(com_mod, G[k]);
+    for (int a = 0; a < tnNo; a++) {
+      for (int i = 0; i < 3; i++) {
+        U[k](i,a) = afm*af*G[k](i,a);
+      }
+    }
+  }
+}
+
 void b_neu_ecb(ComMod& com_mod, const faceType& lFa, const Vector<double>& hg, const Vector<double>& vb,
     const SolutionStates& solutions)
 {

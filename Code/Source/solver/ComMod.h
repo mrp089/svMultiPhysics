@@ -183,9 +183,6 @@ class bcType
     // Weights w on the base (point array "Weight"; uniform 1 by default)
     BoundaryCondition ecb_weights;
 
-    // [v, b, xbar] applied in the current Newton iteration (set_bc_neu)
-    Vector<double> ecb_v;
-
     // Coupled BC class
     CoupledBoundaryCondition coupled_bc;
 
@@ -1119,11 +1116,6 @@ class eqType
     /// @brief Satisfied/not satisfied
     bool ok = false;
 
-    // False while the energy-consistent base of this equation applies an
-    // extrapolated vector v (not the one of the current iterate): the
-    // residual is then not the true residual, and convergence is not checked
-    bool ecb_ok = true;
-
     /// @brief Use C++ Trilinos framework for the linear solvers
     bool useTLS = false;
 
@@ -1932,6 +1924,11 @@ class ComMod {
 
     /// @brief LHS matrix for displacement equation
     Array<double>  Kd;
+
+    /// @brief Low-rank terms U_k V_k^T of the matrix of the current equation
+    /// (com_mod.dof x tnNo each, assembled), set by the energy-consistent
+    /// bases in set_bc_neu; the FSILS linear solver applies them in GMRES
+    std::vector<Array<double>> lowrank_U, lowrank_V;
 
     /// @brief Variables for prestress calculations
     Array<double>  pS0;
