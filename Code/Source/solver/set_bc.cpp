@@ -3,6 +3,8 @@
 
 #include "set_bc.h"
 
+#include <algorithm>
+
 #include "all_fun.h"
 #include "baf_ini.h"
 #include "cmm.h"
@@ -1752,6 +1754,11 @@ void set_bc_rbnl(ComMod& com_mod, const faceType& lFa, const RobinBoundaryCondit
         ks_avg += N(a) * robin_bc.get_stiffness(robin_bc.get_local_index(Ac));
         cs_avg += N(a) * robin_bc.get_damping(robin_bc.get_local_index(Ac));
       }
+      // Quadratic shape functions are negative in parts of the element, so
+      // nodal values that jump (e.g. a stiffness map with a free region)
+      // interpolate to negative springs near the jump; clip them at zero.
+      ks_avg = std::max(ks_avg, 0.0);
+      cs_avg = std::max(cs_avg, 0.0);
 
       
       
