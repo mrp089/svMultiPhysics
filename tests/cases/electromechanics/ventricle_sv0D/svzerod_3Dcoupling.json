@@ -6,7 +6,7 @@
     "deviations from the reference": "Ventricular contraction follows from electrophysiology rather than a prescribed active stress: the stimuli in solver.xml fire 60 ms after the onset of atrial systole, while in the reference the active stress starts 143 ms after it. The cycle starts at the ventricular stimuli rather than at the onset of atrial systole."
   },
   "simulation_parameters": {
-    "_comment_": "absolute_tolerance was 1e-16 while this circuit was linear (flow source + RCR), where Newton reaches the exact solution in one iteration and the residual sits at round-off. The tanh valves make the system nonlinear, and with Rmax/Rmin = 1e3 the attainable residual floor is ~1e-12 in these units (MPa, m^3/ms), so 1e-16 is unreachable. 1e-10 is ~1e-8 relative on the pressure rows and ~1e-3 relative on the flow rows, and stays far tighter than the 1e-7 flow perturbation svMultiPhysics uses for dP/dQ.",
+    "_comment_": "absolute_tolerance was 1e-16 while this circuit was linear (flow source + RCR), where Newton reaches the exact solution in one iteration and the residual sits at round-off. The tanh valves make the system nonlinear, and with R_reverse/R_forward = 1e3 the attainable residual floor is ~1e-12 in these units (MPa, m^3/ms), so 1e-16 is unreachable. 1e-10 is ~1e-8 relative on the pressure rows and ~1e-3 relative on the flow rows, and stays far tighter than the 1e-7 flow perturbation svMultiPhysics uses for dP/dQ.",
     "coupled_simulation": true,
     "number_of_time_pts": 101,
     "external_step_size": 1.0,
@@ -195,8 +195,8 @@
       "type": "ValveTanh",
       "name": "MITRAL",
       "params": {
-        "Rmax": 1.0e6,
-        "Rmin": 1.0e3,
+        "R_reverse": 1.0e6,
+        "R_forward": 1.0e3,
         "Steepness": 1.0e4,
         "upstream_block": "ATRIUM",
         "downstream_block": "J_LV"
@@ -207,8 +207,8 @@
       "type": "ValveTanh",
       "name": "AORTIC",
       "params": {
-        "Rmax": 1.0e6,
-        "Rmin": 1.0e3,
+        "R_reverse": 1.0e6,
+        "R_forward": 1.0e3,
         "Steepness": 1.0e4,
         "upstream_block": "J_LV",
         "downstream_block": "aorta_prox"
